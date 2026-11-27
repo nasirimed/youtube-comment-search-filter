@@ -7,7 +7,6 @@ class YouTubeCommentSearch {
         this.commentSection = null;
         this.noResultsMessage = null;
         this.currentQuery = '';
-        this.originalComments = new Map(); // Store original comment states
         this.searchTimeout = null; // For debouncing
         this.observeComments();
         this.init();
@@ -155,7 +154,6 @@ class YouTubeCommentSearch {
               //  console.log('New comments detected, updating filter');
                 this.filterComments(this.currentQuery);
             }
-            insertSearchForm();
         });
 
         // Start observing once comments section is found
@@ -345,63 +343,6 @@ class YouTubeCommentSearch {
             this.errorMessage.style.display = 'none';
         }
     }
-}
-
-function createSearchForm() {
-    const container = document.createElement('div');
-    container.className = 'yt-comment-search-container';
-
-    const form = document.createElement('form');
-    form.className = 'yt-comment-search-form';
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'yt-comment-search-input';
-    input.placeholder = 'Search comments...';
-
-    form.appendChild(input);
-    container.appendChild(form);
-
-    // Add event listeners for real-time search
-    let searchTimeout;
-    
-    form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        if (searchTimeout) clearTimeout(searchTimeout);
-        searchComments(input.value);
-    });
-
-    input.addEventListener('input', (e) => {
-        if (searchTimeout) clearTimeout(searchTimeout);
-        
-        searchTimeout = setTimeout(() => {
-            const query = e.target.value.trim();
-            if (query) {
-                searchComments(query);
-            } else {
-                searchComments('');
-            }
-        }, 300);
-    });
-
-    return container;
-}
-
-function insertSearchForm() {
-    const commentsSection = document.querySelector('#comments');
-    if (!commentsSection) return;
-
-    const existingForm = document.querySelector('.yt-comment-search-container');
-    if (existingForm) return;
-
-    // Find the comments header
-    const header = commentsSection.querySelector('ytd-comments-header-renderer');
-    if (!header) return;
-
-    const searchForm = createSearchForm();
-    
-    // Insert after the header instead of at the top
-    header.parentNode.insertBefore(searchForm, header.nextSibling);
 }
 
 // Initialize when page loads

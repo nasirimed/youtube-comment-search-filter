@@ -41,12 +41,6 @@
     font-style: italic;
 }
 
-/* Remove old wrapper and button styles */
-.yt-comment-search-wrapper,
-.yt-comment-search-button {
-    display: none;
-}
-
 /* Update responsive styles */
 @media (max-width: 640px) {
     .yt-comment-search-container {
@@ -69,11 +63,6 @@
         font-size: 13px;
         padding: 8px 12px;
     }
-}
-
-.yt-comment-filter-container {
-    display: flex;
-    gap: 8px;
 }
 
 .yt-comment-highlight {
