@@ -1,0 +1,15 @@
+{
+  "name": "youtube-comment-search-filter",
+  "private": true,
+  "description": "Dev tooling only. Not part of the published extension.",
+  "scripts": {
+    "test:unit": "node --test tests/*.test.js",
+    "test:e2e": "playwright test",
+    "lint": "web-ext lint --self-hosted --ignore-files 'node_modules/**' 'tests/**' 'dist/**' 'scripts/**' 'test-results/**' 'playwright-report/**' 'playwright.config.js' 'package.json' 'package-lock.json' '*.md'",
+    "build": "sh scripts/build-zip.sh"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "web-ext": "^10.8.0"
+  }
+}

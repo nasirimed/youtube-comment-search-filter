@@ -9,6 +9,12 @@ A Chrome extension that adds powerful search and filtering capabilities to YouTu
 - 🎯 Highlights matching text
 - 💬 Search within both top-level comments and replies
 - 📊 Shows match count and hidden replies info
+- 🌍 Ignores case, accents and Arabic diacritics; finds emoji
+
+## Where it works
+
+- ✅ Regular videos on `www.youtube.com/watch`, including when you open them from the home page, search or a channel without reloading
+- ❌ Shorts, `m.youtube.com`, and live chat (not supported)
 
 ## Installation
 
@@ -32,13 +38,14 @@ A Chrome extension that adds powerful search and filtering capabilities to YouTu
 - Uses Chrome Extension Manifest V3
 - Dynamically injects UI into YouTube's comment section
 - Preserves YouTube's native styling and functionality
-- Handles dynamic comment loading
+- Handles dynamic comment loading and YouTube's in-app navigation
+- Highlights with the CSS Custom Highlight API (Chrome 105+), so YouTube's page is never rewritten
 
 ## Privacy
 
 This extension:
 - Does not collect any user data
-- Does not require any special permissions beyond accessing YouTube
+- Only asks for `activeTab` (so the popup can tell whether you're on a video) plus access to www.youtube.com for the search box
 - Works entirely client-side
 - Does not make any external network requests
 
@@ -48,6 +55,13 @@ If you encounter any issues or have suggestions:
 - Rate the extension on the Chrome Web Store
 - Check if comments are fully loaded before searching
 - Try refreshing the page if search bar doesn't appear
+
+## Development
+
+- `content/content.js`: search box, filtering and navigation handling. Every YouTube selector is in `SELECTORS` at the top of the file. Set `DEBUG = true` there to log to the page console.
+- `content/text-match.js`: text folding, matching and highlight ranges.
+- `npm install`, then `npm run test:unit`, `npm run test:e2e`, `npm run lint`, and `npm run build` (writes the store zip to `dist/`).
+- Manual checks are in [TESTING.md](TESTING.md). Known issues and history are in [AUDIT.md](AUDIT.md).
 
 ## License
 
