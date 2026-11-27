@@ -65,16 +65,14 @@
     }
 }
 
-.yt-comment-highlight {
-    background-color: rgba(255, 255, 0, 0.3);
-    border-radius: 2px;
+/* Matches are painted with the CSS Custom Highlight API, so YouTube's DOM is never modified. */
+::highlight(yt-comment-search) {
+    background-color: rgba(255, 255, 0, 0.45);
+    color: inherit;
 }
 
-/* Dark mode support */
-@media (prefers-color-scheme: dark) {
-    .yt-comment-highlight {
-        background-color: rgba(255, 255, 0, 0.2);
-    }
+html[dark] ::highlight(yt-comment-search) {
+    background-color: rgba(255, 214, 0, 0.35);
 }
 
 .yt-comment-no-results {

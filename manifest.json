@@ -3,6 +3,7 @@
   "name": "YouTube Comment Search & Filter",
   "version": "1.0.0",
   "description": "Search and filter YouTube comments with ease. Find specific comments, authors, or topics instantly.",
+  "minimum_chrome_version": "105",
   "action": {
     "default_popup": "popup/popup.html",
     "default_title": "YouTube Comment Search & Filter",
@@ -21,9 +22,16 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://www.youtube.com/watch*"],
-      "js": ["content/content.js"],
-      "css": ["content/content.css"],
+      "matches": [
+        "*://www.youtube.com/watch*"
+      ],
+      "js": [
+        "content/text-match.js",
+        "content/content.js"
+      ],
+      "css": [
+        "content/content.css"
+      ],
       "run_at": "document_end"
     }
   ],
@@ -34,4 +42,4 @@
   "host_permissions": [
     "*://www.youtube.com/*"
   ]
-} 
+}

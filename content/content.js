@@ -8,6 +8,8 @@ class YouTubeCommentSearch {
         this.noResultsMessage = null;
         this.currentQuery = '';
         this.searchTimeout = null; // For debouncing
+        this.highlight = (typeof Highlight === 'function' && CSS.highlights) ? new Highlight() : null;
+        if (this.highlight) CSS.highlights.set('yt-comment-search', this.highlight);
         this.observeComments();
         this.init();
     }
@@ -180,7 +182,8 @@ class YouTubeCommentSearch {
         }
 
         //console.log('Starting comment filtering with query:', query);
-        this.currentQuery = query.trim().toLowerCase();
+        this.currentQuery = YTCSText.foldQuery(query);
+        if (this.highlight) this.highlight.clear();
         
         if (!this.commentSection) {
             console.error('Comment section not found during filtering!');
@@ -280,36 +283,20 @@ class YouTubeCommentSearch {
     doesCommentMatch(commentElement, query) {
         if (!commentElement || !query) return true;
 
-        // Updated selectors based on YouTube's actual DOM structure
-        const commentText = commentElement.querySelector('yt-attributed-string#content-text');
+        const commentText = commentElement.querySelector('yt-attributed-string#content-text, #content-text');
         const authorElement = commentElement.querySelector('#author-text');
-        
+
         if (!commentText) {
-           // console.log('Comment text element not found');
             return false;
         }
 
-        // Get the actual text content
-        const text = commentText.textContent.toLowerCase();
-        // Get author name from the span inside author-text
-        const authorName = authorElement ? 
-            authorElement.querySelector('span.style-scope.ytd-comment-view-model').textContent.trim().toLowerCase() : '';
+        const ranges = YTCSText.findRanges(YTCSText.getIndex(commentText), query);
+        const authorMatches = !!authorElement &&
+            YTCSText.foldText(authorElement.textContent).includes(query);
 
-         
-        const matches = text.includes(query) || authorName.includes(query);
-        
-        if (matches) {
-            // Highlight the text while preserving YouTube's formatting
-            const highlightedHTML = this.highlightText(commentText.textContent, query);
-            commentText.innerHTML = highlightedHTML;
-        }
+        if (this.highlight) ranges.forEach(range => this.highlight.add(range));
 
-        return matches;
-    }
-
-    highlightText(text, query) {
-        const regex = new RegExp(`(${query})`, 'gi');
-        return text.replace(regex, '<span class="yt-comment-highlight">$1</span>');
+        return ranges.length > 0 || authorMatches;
     }
 
     resetHighlighting() {
@@ -319,11 +306,8 @@ class YouTubeCommentSearch {
         
         comments.forEach(comment => {
             comment.style.removeProperty('display');
-            const commentText = comment.querySelector('yt-attributed-string#content-text');
-            if (commentText) {
-                commentText.textContent = commentText.textContent;
-            }
         });
+        if (this.highlight) this.highlight.clear();
         
         this.currentQuery = '';
         this.noResultsMessage.style.display = 'none';
