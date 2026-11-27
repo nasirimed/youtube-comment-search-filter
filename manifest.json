@@ -36,10 +36,6 @@
     }
   ],
   "permissions": [
-    "activeTab",
-    "tabs"
-  ],
-  "host_permissions": [
-    "*://www.youtube.com/*"
+    "activeTab"
   ]
 }

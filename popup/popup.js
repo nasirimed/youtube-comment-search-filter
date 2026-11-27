@@ -1,7 +1,7 @@
 document.addEventListener('DOMContentLoaded', function() {
     // Chrome Web Store URL
-    const CHROME_STORE_URL = 'https://chrome.google.com/webstore/detail/bmmgpdofikmglfgcgnhpmpbekankhfim';
-    // GitHub Repository URL - replace with your actual GitHub repo
+    const CHROME_STORE_URL = 'https://chromewebstore.google.com/detail/bmmgpdofikmglfgcgnhpmpbekankhfim';
+    // GitHub repository URL
     const GITHUB_URL = 'https://github.com/nasirimed/youtube-comment-search-filter';
     
     // Get DOM elements
@@ -9,6 +9,9 @@ document.addEventListener('DOMContentLoaded', function() {
     const githubBtn = document.getElementById('githubBtn');
     const helpBtn = document.getElementById('helpBtn');
     const status = document.getElementById('status');
+    const version = document.getElementById('version');
+
+    version.textContent = `Version ${chrome.runtime.getManifest().version}`;
 
     // Rate button click handler
     rateBtn.addEventListener('click', function() {
@@ -63,12 +66,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Check if extension is active on current tab
     chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-        const currentTab = tabs[0];
-        
-        if (currentTab.url.includes('youtube.com/watch')) {
+        // activeTab exposes the URL of the tab the popup was opened on.
+        const url = tabs && tabs[0] && tabs[0].url ? tabs[0].url : '';
+
+        if (url.includes('youtube.com/watch')) {
             status.textContent = 'Active on this YouTube video! 🚀';
             status.style.color = '#059669';
-        } else if (currentTab.url.includes('youtube.com')) {
+        } else if (url.includes('youtube.com')) {
             status.textContent = 'Navigate to a video to use search';
             status.style.color = '#f59e0b';
         } else {
@@ -76,15 +80,4 @@ document.addEventListener('DOMContentLoaded', function() {
             status.style.color = '#ef4444';
         }
     });
-
-    // Add click tracking for analytics (optional)
-    function trackClick(action) {
-        // You can add analytics tracking here
-        console.log('User clicked:', action);
-    }
-
-    // Add event listeners with tracking
-    rateBtn.addEventListener('click', () => trackClick('rate'));
-    githubBtn.addEventListener('click', () => trackClick('github'));
-    helpBtn.addEventListener('click', () => trackClick('help'));
 }); 
