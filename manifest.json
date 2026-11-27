@@ -23,7 +23,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://www.youtube.com/watch*"
+        "*://www.youtube.com/*"
       ],
       "js": [
         "content/text-match.js",

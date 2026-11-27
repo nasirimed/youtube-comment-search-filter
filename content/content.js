@@ -1,337 +1,422 @@
-// Main class to handle the comment search functionality
-class YouTubeCommentSearch {
-    constructor() {
-        //console.log('YouTube Comment Search & Filter: Extension initialized');
-        this.searchContainer = null;
-        this.searchInput = null;
-        this.commentSection = null;
-        this.noResultsMessage = null;
-        this.currentQuery = '';
-        this.searchTimeout = null; // For debouncing
-        this.highlight = (typeof Highlight === 'function' && CSS.highlights) ? new Highlight() : null;
-        if (this.highlight) CSS.highlights.set('yt-comment-search', this.highlight);
-        this.observeComments();
-        this.init();
+// YouTube Comment Search & Filter — content script.
+//
+// Runs on every www.youtube.com page (YouTube is a single-page app, so a video
+// can be opened without a page load) and only activates on /watch pages.
+// Comments are read from the page's own DOM; nothing is fetched or sent.
+(function () {
+    'use strict';
+
+    // Set to true to log what the extension is doing to the page's DevTools
+    // console. Nothing is ever collected or sent anywhere.
+    const DEBUG = false;
+    const LOG_PREFIX = '[YT Comment Search]';
+    const log = (...args) => { if (DEBUG) console.log(LOG_PREFIX, ...args); };
+    const logError = (...args) => { if (DEBUG) console.error(LOG_PREFIX, ...args); };
+
+    // Every YouTube selector lives here. Each entry is a list of fallbacks,
+    // tried in order, so a YouTube change only needs an update in one place.
+    const SELECTORS = {
+        commentsSection: ['ytd-watch-flexy ytd-comments#comments', 'ytd-comments#comments'],
+        header: ['ytd-comments-header-renderer'],
+        thread: ['ytd-comment-thread-renderer'],
+        mainComment: [
+            ':scope > #comment-container > ytd-comment-view-model',
+            ':scope > ytd-comment-view-model#comment',
+            ':scope > #comment',
+            'ytd-comment-view-model',
+            'ytd-comment-renderer',
+        ],
+        reply: ['ytd-comment-view-model', 'ytd-comment-renderer'],
+        commentText: ['yt-attributed-string#content-text', '#content-text'],
+        author: ['#author-text', 'ytd-author-comment-badge-renderer #name', '#author-comment-badge'],
+        replies: ['#replies'],
+        moreRepliesLabel: ['#more-replies #text', '#more-replies'],
+        commentsOffMessage: ['ytd-item-section-renderer ytd-message-renderer', 'ytd-message-renderer'],
+    };
+
+    function qs(root, key) {
+        if (!root) return null;
+        for (const selector of SELECTORS[key]) {
+            const el = root.querySelector(selector);
+            if (el) return el;
+        }
+        return null;
     }
 
-    init() {
-        //console.log('YouTube Comment Search & Filter: Waiting for comments section...');
-        // Wait for comments section to load
-        this.waitForComments().then(() => {
-            //console.log('YouTube Comment Search & Filter: Comments section found, injecting UI...');
-            this.injectSearchUI();
-            this.setupEventListeners();
-        });
+    function qsa(root, key) {
+        if (!root) return [];
+        for (const selector of SELECTORS[key]) {
+            const els = root.querySelectorAll(selector);
+            if (els.length) return Array.from(els);
+        }
+        return [];
     }
 
-    waitForComments() {
-        return new Promise(resolve => {
-            const checkComments = () => {
-               // console.log('Attempting to find comments section...');
-                // Updated selector to match YouTube's structure
-                const commentsSection = document.querySelector('ytd-comments#comments');
-                const commentsList = commentsSection?.querySelector('ytd-item-section-renderer');
-                
-                if (commentsSection && commentsList) {
-                    //console.log('Comments section found:', commentsSection);
-                    this.commentSection = commentsSection;
-                    resolve();
-                } else {
-                   // console.log('Comments section not found, retrying in 1s...');
-                    setTimeout(checkComments, 1000);
-                }
+    const THREAD_TAG = 'YTD-COMMENT-THREAD-RENDERER';
+    const THREAD_SELECTOR = 'ytd-comment-thread-renderer';
+    const HIGHLIGHT_NAME = 'yt-comment-search';
+    const SECTION_WAIT_MS = 30000;
+    const DEBOUNCE_MS = 300;
+    const MSG_GENERIC_ERROR = 'Comment search hit a problem. Try reloading the page.';
+
+    function isWatchPage() {
+        return location.pathname === '/watch';
+    }
+
+    function currentVideoId() {
+        return new URLSearchParams(location.search).get('v');
+    }
+
+    class YouTubeCommentSearch {
+        constructor() {
+            this.highlight = (typeof Highlight === 'function' && CSS.highlights) ? new Highlight() : null;
+            if (this.highlight) CSS.highlights.set(HIGHLIGHT_NAME, this.highlight);
+            this.ui = null;
+            this.reset();
+        }
+
+        reset() {
+            this.videoId = null;
+            this.commentSection = null;
+            this.sectionObserver = null;
+            this.commentsObserver = null;
+            this.waitTimer = null;
+            this.searchTimeout = null;
+            this.frame = null;
+            this.query = '';               // folded query; '' means not searching
+            this.pendingThreads = new Set();
+            this.fullRefilter = false;
+            this.threadStats = new Map();  // thread -> { visible, matched, hiddenReplies, ranges }
+            this.hiddenElements = new Set();
+        }
+
+        // Called on every YouTube navigation that lands on /watch.
+        start() {
+            const videoId = currentVideoId();
+            if (this.videoId === videoId && this.commentSection?.isConnected) return;
+            this.stop();
+            this.videoId = videoId;
+            log('Starting for video', videoId);
+            this.waitForCommentsSection();
+        }
+
+        // Undoes everything: observers, timers, hidden comments, highlights, UI.
+        stop() {
+            if (!this.videoId && !this.ui) return;
+            log('Stopping for video', this.videoId);
+            this.sectionObserver?.disconnect();
+            this.commentsObserver?.disconnect();
+            clearTimeout(this.waitTimer);
+            clearTimeout(this.searchTimeout);
+            if (this.frame) cancelAnimationFrame(this.frame);
+            this.hiddenElements.forEach(el => el.style.removeProperty('display'));
+            this.highlight?.clear();
+            if (this.ui) {
+                this.ui.container.remove();
+                this.ui = null;
+            }
+            this.reset();
+        }
+
+        // <ytd-comments> is part of the watch layout and appears quickly; its
+        // contents only load once the user scrolls down.
+        waitForCommentsSection() {
+            const found = () => {
+                const section = qs(document, 'commentsSection');
+                if (!section) return false;
+                this.sectionObserver?.disconnect();
+                this.sectionObserver = null;
+                clearTimeout(this.waitTimer);
+                this.attach(section);
+                return true;
             };
-            checkComments();
-        });
-    }
-
-    injectSearchUI() {
-       // console.log('YouTube Comment Search & Filter: Attempting to inject search UI');
-        
-        if (!this.commentSection) {
-            console.error('Cannot inject UI: Comments section not found');
-            this.showErrorMessage('Could not initialize comment search (Comments section not found)');
-            return;
+            if (found()) return;
+            this.sectionObserver = new MutationObserver(this.guard(() => { found(); }));
+            this.sectionObserver.observe(document.documentElement, { childList: true, subtree: true });
+            this.waitTimer = setTimeout(() => {
+                this.sectionObserver?.disconnect();
+                log('No comments section on this page');
+            }, SECTION_WAIT_MS);
         }
-        
-        // Create search container
-        this.searchContainer = document.createElement('div');
-        this.searchContainer.className = 'yt-comment-search-container';
-        
-        // Create search form
-        const searchForm = document.createElement('div');
-        searchForm.className = 'yt-comment-search-form';
-        
-        // Create search input
-        this.searchInput = document.createElement('input');
-        this.searchInput.type = 'text';
-        this.searchInput.placeholder = 'Search comments...';
-        this.searchInput.className = 'yt-comment-search-input';
-        
-        // Create results counter
-        this.resultsCounter = document.createElement('div');
-        this.resultsCounter.className = 'yt-comment-results-counter';
-        this.resultsCounter.style.display = 'none';
-        
-        // Add input to form
-        searchForm.appendChild(this.searchInput);
 
-        // Create "No results" message
-        this.noResultsMessage = document.createElement('div');
-        this.noResultsMessage.className = 'yt-comment-no-results';
-        this.noResultsMessage.textContent = 'No comments found matching your search.';
-        this.noResultsMessage.style.display = 'none';
-
-        // Create error message container
-        this.errorMessage = document.createElement('div');
-        this.errorMessage.className = 'yt-comment-error';
-        this.errorMessage.style.display = 'none';
-        
-        // Add elements to the page
-        this.searchContainer.appendChild(searchForm);
-        this.searchContainer.appendChild(this.resultsCounter);
-        this.searchContainer.appendChild(this.noResultsMessage);
-        this.searchContainer.appendChild(this.errorMessage);
-        
-        // Find the comments section header
-        const header = this.commentSection.querySelector('ytd-comments-header-renderer');
-        if (header) {
-           // console.log('YouTube Comment Search & Filter: Found comments header, injecting UI');
-            header.parentNode.insertBefore(this.searchContainer, header.nextSibling);
-           // console.log('YouTube Comment Search & Filter: Search UI successfully injected');
-        } else {
-           // console.log('YouTube Comment Search & Filter: No header found, using fallback injection');
-            this.commentSection.insertBefore(this.searchContainer, this.commentSection.firstChild);
-           // console.log('YouTube Comment Search & Filter: Search UI injected using fallback method');
+        attach(section) {
+            this.commentSection = section;
+            this.commentsObserver = new MutationObserver(this.guard(mutations => this.onMutations(mutations)));
+            this.commentsObserver.observe(section, { childList: true, subtree: true });
+            this.ensureUI();
         }
-    }
 
-    setupEventListeners() {
-        // Real-time search with debouncing
-        this.searchInput.addEventListener('input', (e) => {
-            // Clear previous timeout
-            if (this.searchTimeout) {
+        onMutations(mutations) {
+            this.ensureUI();
+            if (!this.query) return;
+            for (const mutation of mutations) {
+                for (const node of mutation.addedNodes) {
+                    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                    if (node.tagName === THREAD_TAG) {
+                        this.pendingThreads.add(node);
+                        continue;
+                    }
+                    // A reply (or other part) added inside an existing thread.
+                    const parentThread = node.closest(THREAD_SELECTOR);
+                    if (parentThread) {
+                        this.pendingThreads.add(parentThread);
+                        continue;
+                    }
+                    // A container holding new threads.
+                    if (node.firstElementChild) {
+                        node.querySelectorAll(THREAD_SELECTOR).forEach(t => this.pendingThreads.add(t));
+                    }
+                }
+            }
+            if (this.pendingThreads.size) this.scheduleFilter();
+        }
+
+        // Puts the search box under the comments header, and puts it back if
+        // YouTube re-rendered the header and dropped it.
+        ensureUI() {
+            if (this.ui?.container.isConnected) return;
+            const header = qs(this.commentSection, 'header');
+            if (!header || !header.parentNode) return;
+            if (!this.ui) this.ui = this.createUI();
+            header.parentNode.insertBefore(this.ui.container, header.nextSibling);
+            log('Search UI injected');
+            if (this.query) this.scheduleFilter(true);
+        }
+
+        createUI() {
+            const container = document.createElement('div');
+            container.className = 'yt-comment-search-container';
+
+            const form = document.createElement('div');
+            form.className = 'yt-comment-search-form';
+
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.placeholder = 'Search comments...';
+            input.className = 'yt-comment-search-input';
+            form.appendChild(input);
+
+            const counter = document.createElement('div');
+            counter.className = 'yt-comment-results-counter';
+            counter.style.display = 'none';
+
+            const noResults = document.createElement('div');
+            noResults.className = 'yt-comment-no-results';
+            noResults.textContent = 'No comments found matching your search.';
+            noResults.style.display = 'none';
+
+            const error = document.createElement('div');
+            error.className = 'yt-comment-error';
+            error.style.display = 'none';
+
+            container.append(form, counter, noResults, error);
+
+            input.addEventListener('input', this.guard(() => {
                 clearTimeout(this.searchTimeout);
-            }
-            
-            // Set new timeout for debounced search
-            this.searchTimeout = setTimeout(() => {
-                const query = e.target.value.trim();
-                if (query) {
-                    this.filterComments(query);
-                } else {
-                    this.resetHighlighting();
-                }
-            }, 300); // 300ms delay
-        });
-
-        // Also handle Enter key for immediate search
-        this.searchInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') {
-                // Clear timeout and search immediately
-                if (this.searchTimeout) {
+                this.searchTimeout = setTimeout(this.guard(() => this.setQuery(input.value)), DEBOUNCE_MS);
+            }));
+            input.addEventListener('keydown', this.guard(e => {
+                // Keep YouTube's keyboard shortcuts from reacting while typing.
+                e.stopPropagation();
+                if (e.key === 'Enter') {
                     clearTimeout(this.searchTimeout);
+                    this.setQuery(input.value);
                 }
-                const query = e.target.value.trim();
-                if (query) {
-                    this.filterComments(query);
-                } else {
-                    this.resetHighlighting();
+            }));
+
+            return { container, input, counter, noResults, error };
+        }
+
+        setQuery(raw) {
+            const query = YTCSText.foldQuery(raw);
+            if (query === this.query) return;
+            this.query = query;
+            if (!query) {
+                this.clearFilter();
+                return;
+            }
+            this.scheduleFilter(true);
+        }
+
+        scheduleFilter(full = false) {
+            if (full) this.fullRefilter = true;
+            if (this.frame) return;
+            this.frame = requestAnimationFrame(this.guard(() => {
+                this.frame = null;
+                this.runFilter();
+            }));
+        }
+
+        runFilter() {
+            if (!this.query || !this.ui) return;
+            const ui = this.ui;
+            ui.error.style.display = 'none';
+
+            let threads;
+            if (this.fullRefilter) {
+                this.fullRefilter = false;
+                this.pendingThreads.clear();
+                this.threadStats.clear();
+                this.highlight?.clear();
+                threads = qsa(this.commentSection, 'thread');
+            } else {
+                threads = Array.from(this.pendingThreads);
+                this.pendingThreads.clear();
+            }
+
+            threads.forEach(thread => {
+                if (thread.isConnected) this.filterThread(thread);
+            });
+
+            // Totals across every thread seen so far; forget threads YouTube removed.
+            let visibleThreads = 0;
+            let matched = 0;
+            let hiddenReplies = 0;
+            for (const [thread, stats] of this.threadStats) {
+                if (!thread.isConnected) {
+                    this.removeRanges(stats.ranges);
+                    this.threadStats.delete(thread);
+                    this.hiddenElements.delete(thread);
+                    continue;
                 }
+                if (stats.visible) visibleThreads++;
+                matched += stats.matched;
+                hiddenReplies += stats.hiddenReplies;
             }
-        });
-    }
 
-    observeComments() {
-        // Create observer to watch for new comments being added
-        const observer = new MutationObserver((mutations) => {
-            // Only process mutations that add new comments
-            const hasNewComments = mutations.some(mutation => 
-                Array.from(mutation.addedNodes).some(node => 
-                    node.tagName === 'YTD-COMMENT-THREAD-RENDERER'
-                )
-            );
-
-            if (hasNewComments && this.currentQuery) {
-              //  console.log('New comments detected, updating filter');
-                this.filterComments(this.currentQuery);
+            if (this.threadStats.size === 0) {
+                ui.counter.style.display = 'none';
+                ui.noResults.style.display = 'none';
+                this.showError(qs(this.commentSection, 'commentsOffMessage')
+                    ? 'Comments are turned off for this video.'
+                    : 'No comments found. Try scrolling down to load comments.');
+                return;
             }
-        });
 
-        // Start observing once comments section is found
-        const startObserving = () => {
-            const commentsSection = document.querySelector('ytd-comments#comments ytd-item-section-renderer #contents');
-            if (commentsSection) {
-              //  console.log('Setting up comment section observer');
-                observer.observe(commentsSection, {
-                    childList: true,
-                    subtree: false // Only watch for direct children
+            if (visibleThreads === 0) {
+                ui.noResults.textContent = hiddenReplies > 0
+                    ? `No visible comments found matching your search. There are ${hiddenReplies} hidden replies that might contain matches.`
+                    : 'No comments found matching your search.';
+                ui.noResults.style.display = 'block';
+                ui.counter.style.display = 'none';
+            } else {
+                ui.noResults.style.display = 'none';
+                ui.counter.textContent = `Found ${matched} matching comment${matched !== 1 ? 's' : ''}${
+                    hiddenReplies > 0 ? ` (${hiddenReplies} hidden replies not searched)` : ''
+                }`;
+                ui.counter.style.display = 'block';
+            }
+            log('Filtered', threads.length, 'threads', { matched, visibleThreads, hiddenReplies });
+        }
+
+        filterThread(thread) {
+            this.removeRanges(this.threadStats.get(thread)?.ranges);
+            const ranges = [];
+
+            const mainComment = qs(thread, 'mainComment');
+            const mainMatches = this.commentMatches(mainComment, ranges);
+            let matched = mainMatches ? 1 : 0;
+            let hiddenReplies = 0;
+            let anyReplyMatches = false;
+
+            const replies = qsa(qs(thread, 'replies'), 'reply').filter(r => r !== mainComment);
+            if (replies.length) {
+                replies.forEach(reply => {
+                    const replyMatches = this.commentMatches(reply, ranges);
+                    this.setHidden(reply, !replyMatches);
+                    if (replyMatches) {
+                        matched++;
+                        anyReplyMatches = true;
+                    }
                 });
             } else {
-                setTimeout(startObserving, 1000);
-            }
-        };
-
-        startObserving();
-    }
-
-    async filterComments(query) {
-        if (!query.trim()) {
-            this.resetHighlighting();
-            return;
-        }
-
-        //console.log('Starting comment filtering with query:', query);
-        this.currentQuery = YTCSText.foldQuery(query);
-        if (this.highlight) this.highlight.clear();
-        
-        if (!this.commentSection) {
-            console.error('Comment section not found during filtering!');
-            this.showErrorMessage('Comments section not found. Try refreshing the page.');
-            return;
-        }
-
-        // Clear any previous error messages
-        this.hideErrorMessage();
-
-        let matchFound = false;
-        let totalComments = 0;
-        let matchedComments = 0;
-        let hiddenRepliesCount = 0;
-
-        // Get all top-level comments and their replies
-        const commentThreads = this.commentSection.querySelectorAll('ytd-comment-thread-renderer');
-        
-        if (commentThreads.length === 0) {
-            this.showErrorMessage('No comments found. Try scrolling down to load comments.');
-            return;
-        }
-
-        commentThreads.forEach((thread) => {
-            const mainComment = thread.querySelector('ytd-comment-view-model');
-            const repliesContainer = thread.querySelector('#replies');
-            const replyCount = thread.querySelector('#more-replies #text')?.textContent;
-            
-            thread.style.setProperty('display', 'none', 'important');
-            totalComments++;
-            
-            const mainCommentMatches = this.doesCommentMatch(mainComment, this.currentQuery);
-            
-            let repliesMatch = false;
-            // Only check expanded replies
-            if (repliesContainer && repliesContainer.children.length > 0) {
-                const replies = repliesContainer.querySelectorAll('ytd-comment-view-model');
-                
-                replies.forEach(reply => {
-                    totalComments++;
-                    const replyMatches = this.doesCommentMatch(reply, this.currentQuery);
-                    if (replyMatches) {
-                        matchedComments++;
-                        reply.style.removeProperty('display');
-                    } else {
-                        reply.style.setProperty('display', 'none', 'important');
-                    }
-                    repliesMatch = repliesMatch || replyMatches;
-                });
-            } else if (replyCount && !replyCount.includes('0')) {
-                // Count hidden replies
-                const count = parseInt(replyCount) || 0;
-                hiddenRepliesCount += count;
+                hiddenReplies = YTCSText.parseCount(qs(thread, 'moreRepliesLabel')?.textContent);
             }
 
-            const shouldShowThread = mainCommentMatches || repliesMatch;
-            if (shouldShowThread) {
-                thread.style.removeProperty('display');
-                if (mainCommentMatches) {
-                    matchedComments++;
+            const visible = mainMatches || anyReplyMatches;
+            this.setHidden(thread, !visible);
+            if (this.highlight) ranges.forEach(range => this.highlight.add(range));
+            this.threadStats.set(thread, { visible, matched, hiddenReplies, ranges });
+        }
+
+        // Matches comment text (including emoji) or the author's name.
+        commentMatches(comment, ranges) {
+            if (!comment) return false;
+            const text = qs(comment, 'commentText');
+            if (text) {
+                const found = YTCSText.findRanges(YTCSText.getIndex(text), this.query);
+                if (found.length) {
+                    ranges.push(...found);
+                    return true;
                 }
             }
-            
-            matchFound = matchFound || shouldShowThread;
-        });
+            const author = qs(comment, 'author');
+            return !!author && YTCSText.foldText(author.textContent).includes(this.query);
+        }
 
-        // Show/hide no results message with hidden replies info
-        if (!matchFound) {
-            const message = hiddenRepliesCount > 0 
-                ? `No visible comments found matching your search. There are ${hiddenRepliesCount} hidden replies that might contain matches.`
-                : 'No comments found matching your search.';
-            this.noResultsMessage.textContent = message;
-            this.noResultsMessage.style.display = 'block';
+        removeRanges(ranges) {
+            if (this.highlight && ranges) ranges.forEach(range => this.highlight.delete(range));
+        }
+
+        setHidden(el, hidden) {
+            if (hidden) {
+                if (!this.hiddenElements.has(el)) {
+                    el.style.setProperty('display', 'none', 'important');
+                    this.hiddenElements.add(el);
+                }
+            } else if (this.hiddenElements.has(el)) {
+                el.style.removeProperty('display');
+                this.hiddenElements.delete(el);
+            }
+        }
+
+        clearFilter() {
+            this.hiddenElements.forEach(el => el.style.removeProperty('display'));
+            this.hiddenElements.clear();
+            this.threadStats.clear();
+            this.pendingThreads.clear();
+            this.fullRefilter = false;
+            this.highlight?.clear();
+            if (this.ui) {
+                this.ui.noResults.style.display = 'none';
+                this.ui.counter.style.display = 'none';
+                this.ui.error.style.display = 'none';
+            }
+        }
+
+        showError(message) {
+            if (!this.ui) return;
+            this.ui.error.textContent = message;
+            this.ui.error.style.display = 'block';
+            this.ui.noResults.style.display = 'none';
+        }
+
+        // Wraps callbacks so a failure shows a message instead of silently
+        // leaving a search box that does nothing.
+        guard(fn) {
+            return (...args) => {
+                try {
+                    return fn(...args);
+                } catch (err) {
+                    logError(err);
+                    this.showError(MSG_GENERIC_ERROR);
+                }
+            };
+        }
+    }
+
+    const app = new YouTubeCommentSearch();
+
+    function onNavigate() {
+        if (isWatchPage()) {
+            app.start();
         } else {
-            this.noResultsMessage.style.display = 'none';
-        }
-        
-        // Update results counter
-        if (matchFound) {
-            this.resultsCounter.textContent = `Found ${matchedComments} matching comment${matchedComments !== 1 ? 's' : ''}${
-                hiddenRepliesCount > 0 ? ` (${hiddenRepliesCount} hidden replies not searched)` : ''
-            }`;
-            this.resultsCounter.style.display = 'block';
-        } else {
-            this.resultsCounter.style.display = 'none';
-        }
-        
-    //    console.log('Filter complete:', {
-    //         totalThreads: commentThreads.length,
-    //         totalComments,
-    //         matchedComments,
-    //         matchFound,
-    //         hiddenRepliesCount
-    //     });
-    }
-
-    doesCommentMatch(commentElement, query) {
-        if (!commentElement || !query) return true;
-
-        const commentText = commentElement.querySelector('yt-attributed-string#content-text, #content-text');
-        const authorElement = commentElement.querySelector('#author-text');
-
-        if (!commentText) {
-            return false;
-        }
-
-        const ranges = YTCSText.findRanges(YTCSText.getIndex(commentText), query);
-        const authorMatches = !!authorElement &&
-            YTCSText.foldText(authorElement.textContent).includes(query);
-
-        if (this.highlight) ranges.forEach(range => this.highlight.add(range));
-
-        return ranges.length > 0 || authorMatches;
-    }
-
-    resetHighlighting() {
-      //  console.log('Resetting comment visibility and highlighting');
-        // Updated selector to use ytd-comment-view-model
-        const comments = this.commentSection.querySelectorAll('ytd-comment-thread-renderer, ytd-comment-view-model');
-        
-        comments.forEach(comment => {
-            comment.style.removeProperty('display');
-        });
-        if (this.highlight) this.highlight.clear();
-        
-        this.currentQuery = '';
-        this.noResultsMessage.style.display = 'none';
-        this.resultsCounter.style.display = 'none';  // Hide counter on reset
-    }
-
-    showErrorMessage(message) {
-        if (this.errorMessage) {
-            this.errorMessage.textContent = message;
-            this.errorMessage.style.display = 'block';
-            this.noResultsMessage.style.display = 'none';
+            app.stop();
         }
     }
 
-    hideErrorMessage() {
-        if (this.errorMessage) {
-            this.errorMessage.style.display = 'none';
-        }
-    }
-}
-
-// Initialize when page loads
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => new YouTubeCommentSearch());
-} else {
-    new YouTubeCommentSearch();
-} 
+    // yt-navigate-finish fires after every in-app navigation; the direct call
+    // covers a full page load where it fired before this script ran.
+    document.addEventListener('yt-navigate-finish', app.guard(onNavigate));
+    app.guard(onNavigate)();
+})();
