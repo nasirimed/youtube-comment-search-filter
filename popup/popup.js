@@ -11,7 +11,10 @@ document.addEventListener('DOMContentLoaded', function() {
     const status = document.getElementById('status');
     const version = document.getElementById('version');
 
-    version.textContent = `Version ${chrome.runtime.getManifest().version}`;
+    // The Web Store adds update_url to installed copies; an unpacked dev copy has none.
+    const manifest = chrome.runtime.getManifest();
+    const isDevBuild = !('update_url' in manifest);
+    version.textContent = `Version ${manifest.version}${isDevBuild ? ' (dev)' : ''}`;
 
     // Rate button click handler
     rateBtn.addEventListener('click', function() {
