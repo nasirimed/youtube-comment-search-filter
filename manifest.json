@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube Comment Search, Filter & Export",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Search, filter & export YouTube comments. Find any comment, reply or author instantly, highlight matches and save them as CSV.",
   "minimum_chrome_version": "105",
   "action": {

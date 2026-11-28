@@ -677,7 +677,7 @@ test('popup: version, status and permissions', async () => {
     const id = extensionId(EXT);
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${id}/popup/popup.html`);
-    await expect(popup.locator('#version')).toHaveText('Version 1.1.0 (dev)');
+    await expect(popup.locator('#version')).toHaveText('Version 1.2.0 (dev)');
     for (const b of ['#rateBtn', '#githubBtn', '#helpBtn']) await expect(popup.locator(b)).toBeVisible();
     note(`status on its own tab: "${await popup.locator('#status').innerText()}"`);
     await popup.screenshot({ path: path.join(OUT, 'popup.png') });
