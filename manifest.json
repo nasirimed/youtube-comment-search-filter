@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "YouTube Comment Search & Filter",
+  "name": "YouTube Comment Search, Filter & Export",
   "version": "1.1.0",
-  "description": "Search and filter YouTube comments with ease. Find specific comments, authors, or topics instantly.",
+  "description": "Search, filter & export YouTube comments. Find any comment, reply or author instantly, highlight matches and save them as CSV.",
   "minimum_chrome_version": "105",
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "YouTube Comment Search & Filter",
+    "default_title": "YouTube Comment Search, Filter & Export",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
