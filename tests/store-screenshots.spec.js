@@ -106,13 +106,14 @@ async function compose(file, title, subtitle, cardHtml) {
         * { box-sizing: border-box; }
         body { margin: 0; width: 1280px; height: 800px; overflow: hidden;
                font-family: "Roboto", "Segoe UI", Arial, sans-serif;
-               background: linear-gradient(135deg, #1d4ed8 0%, #3b82f6 55%, #60a5fa 100%);
+               /* Brand orange from icons/icon128.png (#ff5419, #ff7f4f), deepened where the captions sit. */
+               background: linear-gradient(160deg, #c93a0c 0%, #ff5419 50%, #ff7f4f 100%);
                display: flex; flex-direction: column; align-items: center; }
-        .caption { color: #fff; text-align: center; padding: 46px 80px 30px; }
+        .caption { color: #fff; text-align: center; padding: 46px 80px 30px; text-shadow: 0 1px 3px rgba(90, 28, 6, 0.35); }
         .title { font-size: 46px; font-weight: 700; letter-spacing: -0.5px; }
         .subtitle { font-size: 22px; opacity: 0.92; margin-top: 12px; }
         .card { width: 1120px; height: 560px; border-radius: 18px; overflow: hidden; background: #fff;
-                box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35); }
+                box-shadow: 0 24px 60px rgba(90, 28, 6, 0.35); }
         .card > img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
         table { border-collapse: collapse; width: 100%; font-size: 15px; color: #0f0f0f; }
         th, td { border: 1px solid #e2e8f0; padding: 9px 12px; text-align: left; vertical-align: top; }
