@@ -257,14 +257,15 @@ test('replies: collapsed counts, expanding during a search filters new replies',
     expect(text).not.toMatch(/NaN/);
     note(`counter: ${text}`);
 
-    // #more-replies is a wrapper without a layout box; the real button is inside.
+    // Find the visible "N replies" button by its label; YouTube's wrapper ids vary.
     const idx = await page.evaluate(() => [...document.querySelectorAll('ytd-comment-thread-renderer')]
         .findIndex(t => t.style.display !== 'none' &&
-            [...t.querySelectorAll('#more-replies button')].some(b => b.getBoundingClientRect().height > 0)));
+            [...t.querySelectorAll('#replies button')].some(b =>
+                /^\d[\d.,]*\s*[KkMm]?\s+repl/i.test(b.innerText.trim()) && b.getBoundingClientRect().height > 0)));
     test.skip(idx < 0, 'no visible thread with collapsed replies');
     const thread = page.locator('ytd-comment-thread-renderer').nth(idx);
-    await thread.locator('#more-replies button').first().scrollIntoViewIfNeeded();
-    await thread.locator('#more-replies button').first().click();
+    const button = thread.locator('#replies button').filter({ hasText: /^\s*\d[\d.,]*\s*[KkMm]?\s+repl/i }).first();
+    await button.evaluate(b => { b.scrollIntoView({ block: 'center' }); b.click(); });
     await expect.poll(() => thread.locator('#replies ytd-comment-view-model').count(), { timeout: 20000 })
         .toBeGreaterThan(0);
     await page.waitForTimeout(1000);
@@ -557,7 +558,7 @@ test('popup: version, status and permissions', async () => {
     const id = extensionId(EXT);
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${id}/popup/popup.html`);
-    await expect(popup.locator('#version')).toHaveText('Version 1.1.0');
+    await expect(popup.locator('#version')).toHaveText('Version 1.1.0 (dev)');
     for (const b of ['#rateBtn', '#githubBtn', '#helpBtn']) await expect(popup.locator(b)).toBeVisible();
     note(`status on its own tab: "${await popup.locator('#status').innerText()}"`);
     await popup.screenshot({ path: path.join(OUT, 'popup.png') });
