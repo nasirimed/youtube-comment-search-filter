@@ -1,6 +1,6 @@
-# YouTube Comment Search & Filter
+# YouTube Comment Search, Filter & Export
 
-A Chrome extension that adds powerful search and filtering capabilities to YouTube comments.
+Search, filter & export YouTube comments, right under the video.
 
 ## Features
 
@@ -9,6 +9,7 @@ A Chrome extension that adds powerful search and filtering capabilities to YouTu
 - 🎯 Highlights matching text
 - 💬 Search within both top-level comments and replies
 - 📊 Shows match count and hidden replies info
+- 💾 Export comments to CSV (all loaded comments, or only your search results)
 - 🌍 Ignores case, accents and Arabic diacritics; finds emoji
 
 ## Where it works
@@ -60,6 +61,8 @@ If you encounter any issues or have suggestions:
 
 - `content/content.js`: search box, filtering and navigation handling. Every YouTube selector is in `SELECTORS` at the top of the file. Set `DEBUG = true` there to log to the page console.
 - `content/text-match.js`: text folding, matching and highlight ranges.
+- `content/export.js`: CSV building (quoting, UTF-8 BOM, formula-injection guard) and file names.
+- `store/`: Web Store listing text and screenshots. Regenerate screenshots with `SCREENSHOTS=1 npx playwright test tests/store-screenshots.spec.js`.
 - `npm install`, then `npm run test:unit`, `npm run test:e2e`, `npm run lint`, and `npm run build` (writes the store zip to `dist/`).
 - Manual checks are in [TESTING.md](TESTING.md). Known issues and history are in [AUDIT.md](AUDIT.md).
 

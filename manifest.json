@@ -27,6 +27,7 @@
       ],
       "js": [
         "content/text-match.js",
+        "content/export.js",
         "content/content.js"
       ],
       "css": [

@@ -1,4 +1,4 @@
-# Testing checklist (v1.1.0)
+# Testing checklist (v1.2.0)
 
 ## Setup
 1. Go to `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick this folder. If the store version is installed, turn it off first.
@@ -9,8 +9,9 @@ Automated checks:
 
 ```bash
 npm install
-npm run test:unit    # matcher: case, accents, Arabic, emoji, reply counts
+npm run test:unit    # matcher and CSV export
 npm run test:e2e     # loads the extension in Chromium on live YouTube (HEADED=1 to watch)
+npx playwright test tests/checklist.spec.js   # automated version of this checklist
 npm run lint         # web-ext lint (the Firefox-only gecko/data_collection messages can be ignored)
 npm run build        # dist/youtube-comment-search-filter-<version>.zip
 ```
@@ -27,6 +28,14 @@ For each item, also confirm that the DevTools console shows no red errors from t
 - [ ] Clear the box. Every comment comes back and no highlight is left.
 - [ ] After a search and a reset, a comment with a **link, timestamp, @mention, hashtag or emoji** still looks the same and its links and timestamps are still clickable.
 - [ ] Typing `k`, `j`, `f`, `m` or space in the box doesn't pause, seek, go fullscreen or mute the video.
+
+### Export to CSV
+- [ ] With a search active, **Export CSV** downloads `youtube-comments-<videoId>-<query>.csv`. The number of rows equals the "Found N" counter, and the button briefly shows "Exported N ✓".
+- [ ] With no search, it exports every loaded comment and expanded reply.
+- [ ] Opening the file in Excel or Google Sheets shows Arabic and emoji correctly, and the columns are: type, author, text, likes, published, replies, link.
+- [ ] The links open the exact comment (`&lc=` in the URL).
+- [ ] A comment starting with `=`, `+`, `-` or `@` shows as text, not a formula. Handles appear as `'@name`.
+- [ ] A search with no matches, then Export, shows "No matching comments to export."
 
 ### Replies
 - [ ] With a search active, a thread shows "(N hidden replies not searched)" for collapsed replies, and counts like `1.2K` are shown as 1200.
@@ -66,7 +75,7 @@ For each item, also confirm that the DevTools console shows no red errors from t
 - [ ] With the OS in dark mode but YouTube in light mode (or the other way round), the highlight follows YouTube's theme.
 
 ### Popup
-- [ ] On a video, the popup says "Active on this YouTube video!" and shows `Version 1.1.0`.
+- [ ] On a video, the popup says "Active on this YouTube video!" and shows `Version 1.2.0 (dev)` for an unpacked copy (`Version 1.2.0` from the store).
 - [ ] On another YouTube page, it says "Navigate to a video…". On a non-YouTube site, it says "Only works on YouTube videos".
 - [ ] Rate, Source Code and Help open the right pages.
 - [ ] `chrome://extensions` → Details → **Permissions** no longer lists "Read your browsing history".

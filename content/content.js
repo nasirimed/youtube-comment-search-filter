@@ -32,6 +32,9 @@
         replies: ['#replies'],
         moreRepliesLabel: ['#more-replies #text', '#more-replies'],
         commentsOffMessage: ['ytd-item-section-renderer ytd-message-renderer', 'ytd-message-renderer'],
+        likes: ['#vote-count-middle'],
+        published: ['#published-time-text'],
+        permalink: ['#published-time-text a', 'a[href*="&lc="]'],
     };
 
     function qs(root, key) {
@@ -52,12 +55,28 @@
         return [];
     }
 
-    const THREAD_TAG = 'YTD-COMMENT-THREAD-RENDERER';
     const THREAD_SELECTOR = 'ytd-comment-thread-renderer';
     const HIGHLIGHT_NAME = 'yt-comment-search';
     const SECTION_WAIT_MS = 30000;
     const DEBOUNCE_MS = 300;
+    const EXPORT_LABEL = 'Export CSV';
     const MSG_GENERIC_ERROR = 'Comment search hit a problem. Try reloading the page.';
+
+    // YouTube wraps each reply in its own nested thread element inside #replies.
+    // Filtering and export work on top-level threads and treat the rest as replies.
+    function topThread(node) {
+        let thread = node.closest(THREAD_SELECTOR);
+        let outer = thread?.parentElement?.closest(THREAD_SELECTOR);
+        while (outer) {
+            thread = outer;
+            outer = thread.parentElement?.closest(THREAD_SELECTOR);
+        }
+        return thread;
+    }
+
+    function isTopLevelThread(thread) {
+        return !thread.parentElement?.closest(THREAD_SELECTOR);
+    }
 
     function isWatchPage() {
         return location.pathname === '/watch';
@@ -108,6 +127,7 @@
             this.commentsObserver?.disconnect();
             clearTimeout(this.waitTimer);
             clearTimeout(this.searchTimeout);
+            clearTimeout(this.exportLabelTimer);
             if (this.frame) cancelAnimationFrame(this.frame);
             this.hiddenElements.forEach(el => el.style.removeProperty('display'));
             this.highlight?.clear();
@@ -152,19 +172,17 @@
             for (const mutation of mutations) {
                 for (const node of mutation.addedNodes) {
                     if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                    if (node.tagName === THREAD_TAG) {
-                        this.pendingThreads.add(node);
-                        continue;
-                    }
-                    // A reply (or other part) added inside an existing thread.
-                    const parentThread = node.closest(THREAD_SELECTOR);
-                    if (parentThread) {
-                        this.pendingThreads.add(parentThread);
+                    // A thread, or a reply or other part added inside one.
+                    const thread = topThread(node);
+                    if (thread) {
+                        this.pendingThreads.add(thread);
                         continue;
                     }
                     // A container holding new threads.
                     if (node.firstElementChild) {
-                        node.querySelectorAll(THREAD_SELECTOR).forEach(t => this.pendingThreads.add(t));
+                        node.querySelectorAll(THREAD_SELECTOR).forEach(t => {
+                            if (isTopLevelThread(t)) this.pendingThreads.add(t);
+                        });
                     }
                 }
             }
@@ -194,7 +212,14 @@
             input.type = 'text';
             input.placeholder = 'Search comments...';
             input.className = 'yt-comment-search-input';
-            form.appendChild(input);
+
+            const exportButton = document.createElement('button');
+            exportButton.type = 'button';
+            exportButton.className = 'yt-comment-export-button';
+            exportButton.textContent = EXPORT_LABEL;
+            exportButton.title = 'Exports the comments loaded on the page (only matches while searching). Scroll to load more.';
+
+            form.append(input, exportButton);
 
             const counter = document.createElement('div');
             counter.className = 'yt-comment-results-counter';
@@ -224,7 +249,9 @@
                 }
             }));
 
-            return { container, input, counter, noResults, error };
+            exportButton.addEventListener('click', this.guard(() => this.exportCsv()));
+
+            return { container, input, exportButton, counter, noResults, error };
         }
 
         setQuery(raw) {
@@ -258,7 +285,7 @@
                 this.pendingThreads.clear();
                 this.threadStats.clear();
                 this.highlight?.clear();
-                threads = qsa(this.commentSection, 'thread');
+                threads = this.topLevelThreads();
             } else {
                 threads = Array.from(this.pendingThreads);
                 this.pendingThreads.clear();
@@ -352,6 +379,82 @@
             }
             const author = qs(comment, 'author');
             return !!author && YTCSText.foldText(author.textContent).includes(this.query);
+        }
+
+        topLevelThreads() {
+            return qsa(this.commentSection, 'thread').filter(isTopLevelThread);
+        }
+
+        // Saves the loaded comments (only the matching ones while searching) as CSV.
+        exportCsv() {
+            const ui = this.ui;
+            // Apply a query that is still waiting for the typing delay.
+            clearTimeout(this.searchTimeout);
+            this.setQuery(ui.input.value);
+            if (this.frame) {
+                cancelAnimationFrame(this.frame);
+                this.frame = null;
+                this.runFilter();
+            }
+
+            const rows = this.collectRows();
+            if (!rows.length) {
+                this.showError(this.topLevelThreads().length
+                    ? 'No matching comments to export.'
+                    : 'No comments loaded yet. Scroll down first.');
+                return;
+            }
+            ui.error.style.display = 'none';
+
+            const csv = YTCSExport.toCsv(rows);
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = YTCSExport.csvFileName(this.videoId, ui.input.value);
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+            ui.exportButton.textContent = `Exported ${rows.length} \u2713`;
+            clearTimeout(this.exportLabelTimer);
+            this.exportLabelTimer = setTimeout(() => {
+                if (this.ui) this.ui.exportButton.textContent = EXPORT_LABEL;
+            }, 2500);
+            log('Exported', rows.length, 'comments');
+        }
+
+        collectRows() {
+            const rows = [];
+            const searching = !!this.query;
+            for (const thread of this.topLevelThreads()) {
+                if (searching && this.hiddenElements.has(thread)) continue;
+                const main = qs(thread, 'mainComment');
+                if (main && (!searching || this.commentMatches(main, []))) {
+                    rows.push(this.rowFor(main, 'comment',
+                        YTCSText.parseCount(qs(thread, 'moreRepliesLabel')?.textContent)));
+                }
+                for (const reply of qsa(qs(thread, 'replies'), 'reply')) {
+                    if (reply === main || (searching && this.hiddenElements.has(reply))) continue;
+                    if (searching && !this.commentMatches(reply, [])) continue;
+                    rows.push(this.rowFor(reply, 'reply', ''));
+                }
+            }
+            return rows;
+        }
+
+        rowFor(comment, type, replies) {
+            const href = qs(comment, 'permalink')?.getAttribute('href');
+            return {
+                type,
+                author: qs(comment, 'author')?.textContent.trim() || '',
+                text: YTCSText.readableText(qs(comment, 'commentText')),
+                likes: qs(comment, 'likes')?.textContent.trim() || '0',
+                published: qs(comment, 'published')?.textContent.trim() || '',
+                replies,
+                link: href ? new URL(href, location.origin).href : '',
+            };
         }
 
         removeRanges(ranges) {

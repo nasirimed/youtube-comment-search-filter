@@ -81,6 +81,22 @@
         return { root, raw: root.textContent, segments, segIdx, offsets, lengths, text };
     }
 
+    // The element's text as shown, with emoji images written as their emoji.
+    function readableText(root) {
+        if (!root) return '';
+        let text = '';
+        const walker = root.ownerDocument.createTreeWalker(
+            root,
+            NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+        );
+        let node;
+        while ((node = walker.nextNode())) {
+            if (node.nodeType === Node.TEXT_NODE) text += node.data;
+            else if (node.tagName === 'IMG' && node.alt) text += node.alt;
+        }
+        return text.trim();
+    }
+
     const indexCache = new WeakMap();
 
     // Returns a cached index, rebuilt when YouTube re-renders the element.
@@ -149,5 +165,5 @@
         return Number.isFinite(number) ? Math.round(number) : 0;
     }
 
-    global.YTCSText = { foldText, foldQuery, getIndex, findRanges, parseCount };
+    global.YTCSText = { foldText, foldQuery, getIndex, findRanges, parseCount, readableText };
 })(globalThis);

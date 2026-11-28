@@ -156,6 +156,28 @@ async function threadVisible(index) {
     }, index);
 }
 
+// Tests can run after a browser restart (Playwright restarts it after a
+// failure), so checks that need the zoo video open it if it isn't already.
+async function ensureZoo(minThreads = 20) {
+    const ready = page.url().includes(ZOO) && await box().first().isVisible().catch(() => false);
+    if (!ready) {
+        await load(ZOO_URL);
+        await scrollUntilBox();
+    }
+    await loadThreads(minThreads);
+    if (await input().inputValue()) await search('');
+}
+
+// What a comment looks like to a person: text, link targets, emoji.
+async function commentFingerprint(locator) {
+    return locator.evaluate(el => ({
+        text: el.textContent,
+        links: [...el.querySelectorAll('a')].map(a => a.getAttribute('href')),
+        emoji: [...el.querySelectorAll('img')].map(i => i.alt),
+        elements: el.querySelectorAll('*').length,
+    }));
+}
+
 async function shot(name, locator) {
     const file = path.join(OUT, `${name}.png`);
     if (locator) await locator.screenshot({ path: file });
@@ -177,6 +199,7 @@ test('normal: direct load shows exactly one box under the header', async () => {
 });
 
 test('normal: text search, author search, Enter, reset', async () => {
+    await ensureZoo();
     await search('ZOO', { enter: false });
     await page.waitForTimeout(500);
     await expect(counter()).toHaveText(/Found \d+ matching comment/);
@@ -215,23 +238,27 @@ test('normal: text search, author search, Enter, reset', async () => {
 });
 
 test('normal: links, timestamps and emoji unchanged after search and reset', async () => {
-    await loadThreads(60);
+    await ensureZoo(60);
     const found = await findThread('richWord');
     test.skip(!found, 'no loaded comment with a link, timestamp or emoji');
+    const t = page.locator('ytd-comment-thread-renderer').nth(found.index);
+    const text = t.locator('#content-text');
+    // YouTube lazy-loads emoji images (adds src/class), so compare what a person sees.
+    const before = await commentFingerprint(text);
     await search(found.value);
     expect(await threadVisible(found.index)).toBe(true);
-    const t = page.locator('ytd-comment-thread-renderer').nth(found.index);
     await t.scrollIntoViewIfNeeded();
     await shot('rich-comment-highlighted', t);
-    const during = await t.locator('#content-text').innerHTML();
+    const during = await commentFingerprint(text);
     await search('');
-    const after = await t.locator('#content-text').innerHTML();
-    expect(during).toBe(found.html);
-    expect(after).toBe(found.html);
-    note(`comment with link/emoji searched by "${found.value}"; HTML identical during and after`);
+    const after = await commentFingerprint(text);
+    expect(during).toEqual(before);
+    expect(after).toEqual(before);
+    note(`comment with link/emoji searched by "${found.value}"; text, links and emoji unchanged (${before.links.length} links, ${before.emoji.length} emoji)`);
 });
 
 test('normal: typing in the box does not trigger YouTube shortcuts', async () => {
+    await ensureZoo();
     await page.evaluate(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = 5; });
     const before = await page.evaluate(() => {
         const v = document.querySelector('video');
@@ -249,9 +276,90 @@ test('normal: typing in the box does not trigger YouTube shortcuts', async () =>
     await search('');
 });
 
+// ---------- CSV export ----------
+
+// Minimal RFC 4180 parser for checking exported files.
+function parseCsv(text) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+            if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+            else if (c === '"') quoted = false;
+            else cell += c;
+        } else if (c === '"') quoted = true;
+        else if (c === ',') { row.push(cell); cell = ''; }
+        else if (c === '\r' && text[i + 1] === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
+        else cell += c;
+    }
+    return rows;
+}
+
+async function exportCsv() {
+    const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 15000 }),
+        page.locator('.yt-comment-export-button').click(),
+    ]);
+    const file = path.join(OUT, download.suggestedFilename());
+    await download.saveAs(file);
+    const raw = fs.readFileSync(file, 'utf8');
+    return { name: download.suggestedFilename(), raw, rows: parseCsv(raw.replace(/^\uFEFF/, '')) };
+}
+
+test('export: matching comments to CSV', async () => {
+    await load(ZOO_URL);
+    await scrollUntilBox();
+    await loadThreads(40);
+    await search('zoo');
+    const found = Number((await counter().innerText()).match(/Found (\d+)/)[1]);
+    const csv = await exportCsv();
+    expect(csv.name).toBe(`youtube-comments-${ZOO}-zoo.csv`);
+    expect(csv.raw.startsWith('\uFEFF')).toBe(true);
+    const [header, ...rows] = csv.rows;
+    expect(header).toEqual(['type', 'author', 'text', 'likes', 'published', 'replies', 'link']);
+    expect(rows.length, 'CSV rows = "Found N"').toBe(found);
+    for (const r of rows) {
+        const [type, author, text, , published, , link] = r;
+        expect(['comment', 'reply']).toContain(type);
+        expect(/zoo/i.test(text) || /zoo/i.test(author), `row matches: ${author} ${text.slice(0, 40)}`).toBe(true);
+        expect(published).not.toBe('');
+        expect(link).toMatch(new RegExp(`^https://www\\.youtube\\.com/watch\\?v=${ZOO}&lc=`));
+    }
+    await expect(page.locator('.yt-comment-export-button')).toHaveText(/Exported \d+/);
+    note(`${csv.name}: ${rows.length} rows = counter; first: ${JSON.stringify(rows[0]).slice(0, 160)}`);
+});
+
+test('export: everything loaded when not searching; empty-state message', async () => {
+    await search('');
+    const expected = await page.evaluate(() => {
+        const top = [...document.querySelectorAll('ytd-comment-thread-renderer')]
+            .filter(t => !t.parentElement.closest('ytd-comment-thread-renderer'));
+        let n = 0;
+        for (const t of top) {
+            const main = t.querySelector('ytd-comment-view-model');
+            if (main) n++;
+            n += [...(t.querySelector('#replies')?.querySelectorAll('ytd-comment-view-model') || [])]
+                .filter(r => r !== main).length;
+        }
+        return n;
+    });
+    const csv = await exportCsv();
+    expect(csv.rows.length - 1).toBe(expected);
+    note(`no search: ${csv.rows.length - 1} rows (all loaded comments and replies)`);
+
+    await search('zzqqxx-no-such-comment');
+    await page.locator('.yt-comment-export-button').click();
+    await expect(page.locator('.yt-comment-error')).toHaveText('No matching comments to export.');
+    await search('');
+});
+
 // ---------- Replies ----------
 
 test('replies: collapsed counts, expanding during a search filters new replies', async () => {
+    await ensureZoo();
     await search('zoo');
     const text = await counter().innerText();
     expect(text).not.toMatch(/NaN/);
@@ -264,8 +372,13 @@ test('replies: collapsed counts, expanding during a search filters new replies',
                 /^\d[\d.,]*\s*[KkMm]?\s+repl/i.test(b.innerText.trim()) && b.getBoundingClientRect().height > 0)));
     test.skip(idx < 0, 'no visible thread with collapsed replies');
     const thread = page.locator('ytd-comment-thread-renderer').nth(idx);
-    const button = thread.locator('#replies button').filter({ hasText: /^\s*\d[\d.,]*\s*[KkMm]?\s+repl/i }).first();
-    await button.evaluate(b => { b.scrollIntoView({ block: 'center' }); b.click(); });
+    // There can be a hidden duplicate of the button; click the visible one.
+    await thread.evaluate(t => {
+        const b = [...t.querySelectorAll('#replies button')].find(b =>
+            /^\d[\d.,]*\s*[KkMm]?\s+repl/i.test(b.innerText.trim()) && b.getBoundingClientRect().height > 0);
+        b.scrollIntoView({ block: 'center' });
+        b.click();
+    });
     await expect.poll(() => thread.locator('#replies ytd-comment-view-model').count(), { timeout: 20000 })
         .toBeGreaterThan(0);
     await page.waitForTimeout(1000);
@@ -283,6 +396,7 @@ test('replies: collapsed counts, expanding during a search filters new replies',
 // ---------- Large comment count ----------
 
 test('large: rare search while YouTube keeps loading stays responsive', async () => {
+    await ensureZoo();
     await page.evaluate(() => {
         window.__longTasks = [];
         new PerformanceObserver(l => l.getEntries().forEach(e => window.__longTasks.push(e.duration)))
@@ -295,8 +409,12 @@ test('large: rare search while YouTube keeps loading stays responsive', async ()
         await page.mouse.wheel(0, 3000);
         await page.waitForTimeout(400);
     }
-    const end = await page.locator('ytd-comment-thread-renderer').count();
-    const hidden = await hiddenThreads().count();
+    // Top-level threads only; replies are nested thread elements hidden individually.
+    const [end, hidden] = await page.evaluate(() => {
+        const top = [...document.querySelectorAll('ytd-comment-thread-renderer')]
+            .filter(t => !t.parentElement.closest('ytd-comment-thread-renderer'));
+        return [top.length, top.filter(t => t.style.display === 'none').length];
+    });
     const tasks = await page.evaluate(() => window.__longTasks);
     const max = Math.round(Math.max(0, ...tasks));
     note(`threads ${start} → ${end} in 45 s with no-match search; ${hidden} hidden; long tasks: ${tasks.length}, max ${max} ms`);
@@ -533,6 +651,7 @@ for (const [name, pref, scheme] of [
                 input: s('.yt-comment-search-input').color,
                 inputBg: s('.yt-comment-search-input').backgroundColor,
                 counter: s('.yt-comment-results-counter').color,
+                button: s('.yt-comment-export-button').color,
             };
         });
         note(`html[dark]=${dark}; ${JSON.stringify(colors)}`);
@@ -540,7 +659,7 @@ for (const [name, pref, scheme] of [
         else expect(dark).toBe(false);
         // Text must contrast with the theme: light text on dark, dark text on light.
         const lum = c => { const [r, g, b] = c.match(/\d+/g).map(Number); return (r + g + b) / 3; };
-        for (const key of ['input', 'counter']) {
+        for (const key of ['input', 'counter', 'button']) {
             if (dark) expect(lum(colors[key]), `${key} text on dark`).toBeGreaterThan(150);
             else expect(lum(colors[key]), `${key} text on light`).toBeLessThan(110);
         }
