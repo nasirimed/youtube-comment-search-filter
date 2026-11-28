@@ -56,6 +56,7 @@ This extension is not affiliated with, endorsed by or sponsored by YouTube or Go
 - **Category:** Productivity → Tools (keep the current one if it differs)
 - **Language:** English
 - **Screenshots:** `store/screenshots/1-search.png` … `5-dark-mode.png` (1280×800, upload in this order)
+- **Small promo tile:** `store/promo-tile-440x280.png` (440×280, 24-bit PNG, no alpha). Regenerate with `SCREENSHOTS=1 npx playwright test tests/store-promo.spec.js`
 
 ## What's new (for 1.2.0)
 
